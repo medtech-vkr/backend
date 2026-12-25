@@ -13,6 +13,9 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 # Затем код
 COPY app ./app
+COPY scripts ./scripts
+COPY migrations ./migrations
+COPY alembic.ini .
 
 # Непривилегированный пользователь
 RUN useradd -m appuser && chown -R appuser /app
