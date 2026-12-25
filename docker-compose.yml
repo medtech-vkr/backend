@@ -2,9 +2,40 @@ services:
   api:
     build: .
     container_name: fastapi_app
-    ports:
-      - "8000:8000"
+    expose:
+      - "8000"
     environment:
-      - APP_NAME=FastAPI App (Docker)
-      - DEBUG=false
+      APP_NAME: "FastAPI App"
+      DEBUG: "false"
     restart: unless-stopped
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  caddy:
+    image: caddy:2
+    container_name: caddy
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      api:
+        condition: service_healthy
+
+volumes:
+  caddy_data:
+  caddy_config:
