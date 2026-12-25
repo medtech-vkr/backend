@@ -1,0 +1,10 @@
+services:
+  api:
+    build: .
+    container_name: fastapi_app
+    ports:
+      - "8000:8000"
+    environment:
+      - APP_NAME=FastAPI App (Docker)
+      - DEBUG=false
+    restart: unless-stopped
