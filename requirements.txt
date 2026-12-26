@@ -8,6 +8,6 @@ alembic==1.14.0
 python-multipart==0.0.20
 aioboto3==13.3.0
 python-jose[cryptography]==3.3.0
-passlib[bcrypt]==1.7.4
+pwdlib[argon2]==0.2.1
 cryptography==43.0.3
 boto3==1.35.76

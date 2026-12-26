@@ -9,14 +9,14 @@ from cryptography.fernet import Fernet
 from fastapi import Cookie, Depends, FastAPI, HTTPException, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from jose import JWTError, jwt
-from passlib.context import CryptContext
+from pwdlib import PasswordHash
 from pydantic import BaseModel, Field
 from sqlalchemy import BigInteger, Boolean, DateTime, ForeignKey, Integer, String, create_engine, select
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 from app.config import settings
 
 engine=create_engine(settings.database_url,pool_pre_ping=True); SessionLocal=sessionmaker(bind=engine)
-pwd=CryptContext(schemes=["bcrypt"],deprecated="auto"); bearer=HTTPBearer(auto_error=False)
+pwd=PasswordHash.recommended(); bearer=HTTPBearer(auto_error=False)
 class Base(DeclarativeBase): pass
 class User(Base):
  __tablename__="users"; id:Mapped[UUID]=mapped_column(primary_key=True,default=uuid4); login:Mapped[str]=mapped_column(String(255),unique=True,index=True); password_hash:Mapped[str]=mapped_column(String(255)); first_name_enc:Mapped[str]=mapped_column(String(1024)); last_name_enc:Mapped[str]=mapped_column(String(1024)); patronymic_enc:Mapped[str|None]=mapped_column(String(1024),nullable=True); workplace_enc:Mapped[str|None]=mapped_column(String(1024),nullable=True); role:Mapped[str]=mapped_column(String(100),default="user"); is_active:Mapped[bool]=mapped_column(Boolean,default=True); created_at:Mapped[datetime]=mapped_column(DateTime(timezone=True),default=lambda:datetime.now(timezone.utc)); updated_at:Mapped[datetime]=mapped_column(DateTime(timezone=True),default=lambda:datetime.now(timezone.utc)); last_login_at:Mapped[datetime|None]=mapped_column(DateTime(timezone=True),nullable=True)

@@ -6,13 +6,13 @@ from uuid import uuid4
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from cryptography.fernet import Fernet
-from passlib.context import CryptContext
+from pwdlib import PasswordHash
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 from app.main import Base, User
 
 engine=create_engine(os.environ["DATABASE_URL"])
-pwd=CryptContext(schemes=["bcrypt"],deprecated="auto")
+pwd=PasswordHash.recommended()
 f=Fernet(os.environ["ENCRYPTION_KEY"].encode())
 login=os.environ["ADMIN_LOGIN"]
 password=os.environ["ADMIN_PASSWORD"]
