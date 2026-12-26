@@ -50,8 +50,15 @@ def owned(i,u,s):
  x=s.scalar(select(Upload).where(Upload.id==i,Upload.user_id==u.id))
  if not x: raise HTTPException(404,"Upload not found")
  return x
+def require_role(*roles):
+ def dependency(u=Depends(user)):
+  if u.role not in roles: raise HTTPException(403,"Insufficient permissions")
+  return u
+ return dependency
 def storage(): return boto3.client("s3",endpoint_url=settings.s3_endpoint_url,region_name=settings.s3_region,aws_access_key_id=settings.s3_access_key_id,aws_secret_access_key=settings.s3_secret_access_key,config=BotoConfig(signature_version="s3v4"))
 class Login(BaseModel): login:str; password:str
+class UserCreate(BaseModel): login:str; password:str; role:str="doctor"; firstName:str; lastName:str; patronymic:str|None=None; workplace:str|None=None
+class UserUpdate(BaseModel): password:str|None=None; role:str|None=None; firstName:str|None=None; lastName:str|None=None; patronymic:str|None=None; workplace:str|None=None; isActive:bool|None=None
 class FileIn(BaseModel): path:str; sizeBytes:int=Field(gt=0)
 class UploadIn(BaseModel): folderName:str; files:list[FileIn]=Field(min_length=1)
 app=FastAPI(title=settings.app_name)
@@ -67,6 +74,34 @@ def login(b:Login,s:Session=Depends(db)):
  response.set_cookie("refresh_token",raw,httponly=True,secure=True,samesite="lax",max_age=30*24*3600,path="/api/v1/auth"); return response
 @app.get("/api/v1/me")
 def me(u=Depends(user)): return {"id":str(u.id),"login":u.login,"firstName":dec(u.first_name_enc),"lastName":dec(u.last_name_enc)}
+@app.get("/api/v1/users")
+def users(u=Depends(require_role("admin")),s:Session=Depends(db)):
+ return {"items":[{"id":str(x.id),"login":x.login,"role":x.role,"isActive":x.is_active,"firstName":dec(x.first_name_enc),"lastName":dec(x.last_name_enc),"workplace":dec(x.workplace_enc) if x.workplace_enc else None} for x in s.scalars(select(User).order_by(User.created_at.desc())).all()]}
+@app.post("/api/v1/users",status_code=201)
+def create_user(b:UserCreate,u=Depends(require_role("admin")),s:Session=Depends(db)):
+ if s.scalar(select(User).where(User.login==b.login)): raise HTTPException(409,"Login already exists")
+ x=User(login=b.login,password_hash=pwd.hash(b.password),role=b.role,first_name_enc=enc(b.firstName),last_name_enc=enc(b.lastName),patronymic_enc=enc(b.patronymic) if b.patronymic else None,workplace_enc=enc(b.workplace) if b.workplace else None); s.add(x); s.commit(); s.refresh(x); return {"id":str(x.id),"login":x.login,"role":x.role,"isActive":x.is_active}
+@app.get("/api/v1/users/{user_id}")
+def get_user(user_id:UUID,u=Depends(require_role("admin")),s:Session=Depends(db)):
+ x=s.get(User,user_id)
+ if not x: raise HTTPException(404,"User not found")
+ return {"id":str(x.id),"login":x.login,"role":x.role,"isActive":x.is_active,"firstName":dec(x.first_name_enc),"lastName":dec(x.last_name_enc),"patronymic":dec(x.patronymic_enc) if x.patronymic_enc else None,"workplace":dec(x.workplace_enc) if x.workplace_enc else None}
+@app.patch("/api/v1/users/{user_id}")
+def update_user(user_id:UUID,b:UserUpdate,u=Depends(require_role("admin")),s:Session=Depends(db)):
+ x=s.get(User,user_id)
+ if not x: raise HTTPException(404,"User not found")
+ if b.role is not None: x.role=b.role
+ if b.isActive is not None: x.is_active=b.isActive
+ if b.password is not None: x.password_hash=pwd.hash(b.password)
+ for field, value in (("first_name_enc",b.firstName),("last_name_enc",b.lastName),("patronymic_enc",b.patronymic),("workplace_enc",b.workplace)):
+  if value is not None: setattr(x,field,enc(value))
+ x.updated_at=datetime.now(timezone.utc); s.commit(); return {"id":str(x.id),"login":x.login,"role":x.role,"isActive":x.is_active}
+@app.delete("/api/v1/users/{user_id}",status_code=204)
+def deactivate_user(user_id:UUID,u=Depends(require_role("admin")),s:Session=Depends(db)):
+ x=s.get(User,user_id)
+ if not x: raise HTTPException(404,"User not found")
+ if x.id==u.id: raise HTTPException(400,"Admin cannot deactivate itself")
+ x.is_active=False; x.updated_at=datetime.now(timezone.utc); s.commit(); return Response(status_code=204)
 @app.post("/api/v1/auth/refresh")
 def refresh(refresh_token: str | None = Cookie(default=None),s:Session=Depends(db)):
  if not refresh_token: raise HTTPException(401,"Refresh token required")
@@ -80,7 +115,7 @@ def logout(refresh_token: str | None = Cookie(default=None),s:Session=Depends(db
   if session: session.revoked_at=datetime.now(timezone.utc); s.commit()
  response=Response(status_code=204); response.delete_cookie("refresh_token",path="/api/v1/auth"); return response
 @app.post("/api/v1/uploads",status_code=201)
-def create(b:UploadIn,u=Depends(user),s:Session=Depends(db)):
+def create(b:UploadIn,u=Depends(require_role("doctor","admin")),s:Session=Depends(db)):
  total=sum(x.sizeBytes for x in b.files)
  if total>settings.max_upload_bytes: raise HTTPException(413,"Upload is too large")
  if len({x.path for x in b.files})!=len(b.files): raise HTTPException(400,"Duplicate paths")
@@ -92,12 +127,12 @@ def create(b:UploadIn,u=Depends(user),s:Session=Depends(db)):
   fid=uuid4(); key=f"uploads/{u.id}/{up.id}/{fid}"; s.add(UploadFile(id=fid,upload_id=up.id,relative_path=x.path,size_bytes=x.sizeBytes,object_key=key)); url=storage().generate_presigned_url("put_object",Params={"Bucket":settings.s3_bucket,"Key":key,"ContentType":"application/octet-stream"},ExpiresIn=settings.presign_ttl_seconds); out.append({"fileId":str(fid),"path":x.path,"uploadUrl":url,"method":"PUT"})
  s.commit(); return {"uploadId":str(up.id),"status":"pending","files":out}
 @app.get("/api/v1/uploads")
-def listing(u=Depends(user),s:Session=Depends(db)): return {"items":[{"uploadId":str(x.id),"folderName":x.folder_name,"status":x.status,"createdAt":x.created_at} for x in s.scalars(select(Upload).where(Upload.user_id==u.id)).all()]}
+def listing(u=Depends(require_role("doctor","admin")),s:Session=Depends(db)): return {"items":[{"uploadId":str(x.id),"folderName":x.folder_name,"status":x.status,"createdAt":x.created_at} for x in s.scalars(select(Upload).where(Upload.user_id==u.id)).all()]}
 @app.get("/api/v1/uploads/{i}")
-def get(i:UUID,u=Depends(user),s:Session=Depends(db)):
+def get(i:UUID,u=Depends(require_role("doctor","admin")),s:Session=Depends(db)):
  x=owned(i,u,s); fs=s.scalars(select(UploadFile).where(UploadFile.upload_id==i)).all(); return {"uploadId":str(i),"folderName":x.folder_name,"status":x.status,"expectedFileCount":x.expected_file_count,"files":[{"fileId":str(f.id),"path":f.relative_path,"status":f.status,"sizeBytes":f.size_bytes} for f in fs]}
 @app.post("/api/v1/uploads/{i}/complete")
-def complete(i:UUID,u=Depends(user),s:Session=Depends(db)):
+def complete(i:UUID,u=Depends(require_role("doctor","admin")),s:Session=Depends(db)):
  x=owned(i,u,s); fs=s.scalars(select(UploadFile).where(UploadFile.upload_id==i)).all()
  for f in fs:
   try: h=storage().head_object(Bucket=settings.s3_bucket,Key=f.object_key); f.actual_size_bytes=h["ContentLength"]; f.etag=h.get("ETag"); f.verified_at=datetime.now(timezone.utc); f.status="uploaded" if h["ContentLength"]==f.size_bytes else "rejected"
