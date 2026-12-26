@@ -63,30 +63,30 @@ class FileIn(BaseModel): path:str; sizeBytes:int=Field(gt=0)
 class UploadIn(BaseModel): folderName:str; files:list[FileIn]=Field(min_length=1)
 app=FastAPI(title=settings.app_name)
 @app.on_event("startup")
-@app.get("/health")
+@app.get("/health", tags=["Health"])
 def health(): return {"status":"ok"}
-@app.post("/api/v1/auth/login")
+@app.post("/api/v1/auth/login", tags=["Auth"])
 def login(b:Login,s:Session=Depends(db)):
  u=s.scalar(select(User).where(User.login==b.login))
  if not u or not u.is_active or not pwd.verify(b.password,u.password_hash): raise HTTPException(401,"Invalid login or password")
  u.last_login_at=datetime.now(timezone.utc); t=new_access_token(u.id); raw=issue_refresh(u,s)
  response=Response(content=__import__('json').dumps({"accessToken":t,"expiresIn":settings.jwt_ttl_minutes*60,"user":{"id":str(u.id),"firstName":dec(u.first_name_enc),"lastName":dec(u.last_name_enc)}}),media_type="application/json")
  response.set_cookie("refresh_token",raw,httponly=True,secure=True,samesite="lax",max_age=30*24*3600,path="/api/v1/auth"); return response
-@app.get("/api/v1/me")
+@app.get("/api/v1/me", tags=["Auth"])
 def me(u=Depends(user)): return {"id":str(u.id),"login":u.login,"firstName":dec(u.first_name_enc),"lastName":dec(u.last_name_enc)}
-@app.get("/api/v1/users")
+@app.get("/api/v1/users", tags=["Users"])
 def users(u=Depends(require_role("admin")),s:Session=Depends(db)):
  return {"items":[{"id":str(x.id),"login":x.login,"role":x.role,"isActive":x.is_active,"firstName":dec(x.first_name_enc),"lastName":dec(x.last_name_enc),"workplace":dec(x.workplace_enc) if x.workplace_enc else None} for x in s.scalars(select(User).order_by(User.created_at.desc())).all()]}
-@app.post("/api/v1/users",status_code=201)
+@app.post("/api/v1/users",status_code=201,tags=["Users"])
 def create_user(b:UserCreate,u=Depends(require_role("admin")),s:Session=Depends(db)):
  if s.scalar(select(User).where(User.login==b.login)): raise HTTPException(409,"Login already exists")
  x=User(login=b.login,password_hash=pwd.hash(b.password),role=b.role,first_name_enc=enc(b.firstName),last_name_enc=enc(b.lastName),patronymic_enc=enc(b.patronymic) if b.patronymic else None,workplace_enc=enc(b.workplace) if b.workplace else None); s.add(x); s.commit(); s.refresh(x); return {"id":str(x.id),"login":x.login,"role":x.role,"isActive":x.is_active}
-@app.get("/api/v1/users/{user_id}")
+@app.get("/api/v1/users/{user_id}",tags=["Users"])
 def get_user(user_id:UUID,u=Depends(require_role("admin")),s:Session=Depends(db)):
  x=s.get(User,user_id)
  if not x: raise HTTPException(404,"User not found")
  return {"id":str(x.id),"login":x.login,"role":x.role,"isActive":x.is_active,"firstName":dec(x.first_name_enc),"lastName":dec(x.last_name_enc),"patronymic":dec(x.patronymic_enc) if x.patronymic_enc else None,"workplace":dec(x.workplace_enc) if x.workplace_enc else None}
-@app.patch("/api/v1/users/{user_id}")
+@app.patch("/api/v1/users/{user_id}",tags=["Users"])
 def update_user(user_id:UUID,b:UserUpdate,u=Depends(require_role("admin")),s:Session=Depends(db)):
  x=s.get(User,user_id)
  if not x: raise HTTPException(404,"User not found")
@@ -96,25 +96,25 @@ def update_user(user_id:UUID,b:UserUpdate,u=Depends(require_role("admin")),s:Ses
  for field, value in (("first_name_enc",b.firstName),("last_name_enc",b.lastName),("patronymic_enc",b.patronymic),("workplace_enc",b.workplace)):
   if value is not None: setattr(x,field,enc(value))
  x.updated_at=datetime.now(timezone.utc); s.commit(); return {"id":str(x.id),"login":x.login,"role":x.role,"isActive":x.is_active}
-@app.delete("/api/v1/users/{user_id}",status_code=204)
+@app.delete("/api/v1/users/{user_id}",status_code=204,tags=["Users"])
 def deactivate_user(user_id:UUID,u=Depends(require_role("admin")),s:Session=Depends(db)):
  x=s.get(User,user_id)
  if not x: raise HTTPException(404,"User not found")
  if x.id==u.id: raise HTTPException(400,"Admin cannot deactivate itself")
  x.is_active=False; x.updated_at=datetime.now(timezone.utc); s.commit(); return Response(status_code=204)
-@app.post("/api/v1/auth/refresh")
+@app.post("/api/v1/auth/refresh",tags=["Auth"])
 def refresh(refresh_token: str | None = Cookie(default=None),s:Session=Depends(db)):
  if not refresh_token: raise HTTPException(401,"Refresh token required")
  session=s.scalar(select(RefreshSession).where(RefreshSession.token_hash==token_hash(refresh_token))); now=datetime.now(timezone.utc)
  if not session or session.revoked_at or session.expires_at<=now: raise HTTPException(401,"Invalid refresh token")
  session.revoked_at=now; raw=issue_refresh(s.get(User,session.user_id),s); response=Response(content=__import__('json').dumps({"accessToken":new_access_token(session.user_id),"expiresIn":settings.jwt_ttl_minutes*60}),media_type="application/json"); response.set_cookie("refresh_token",raw,httponly=True,secure=True,samesite="lax",max_age=30*24*3600,path="/api/v1/auth"); return response
-@app.post("/api/v1/auth/logout",status_code=204)
+@app.post("/api/v1/auth/logout",status_code=204,tags=["Auth"])
 def logout(refresh_token: str | None = Cookie(default=None),s:Session=Depends(db)):
  if refresh_token:
   session=s.scalar(select(RefreshSession).where(RefreshSession.token_hash==token_hash(refresh_token)))
   if session: session.revoked_at=datetime.now(timezone.utc); s.commit()
  response=Response(status_code=204); response.delete_cookie("refresh_token",path="/api/v1/auth"); return response
-@app.post("/api/v1/uploads",status_code=201)
+@app.post("/api/v1/uploads",status_code=201,tags=["Uploads"])
 def create(b:UploadIn,u=Depends(require_role("doctor","admin")),s:Session=Depends(db)):
  total=sum(x.sizeBytes for x in b.files)
  if total>settings.max_upload_bytes: raise HTTPException(413,"Upload is too large")
@@ -126,12 +126,12 @@ def create(b:UploadIn,u=Depends(require_role("doctor","admin")),s:Session=Depend
  for x in b.files:
   fid=uuid4(); key=f"uploads/{u.id}/{up.id}/{fid}"; s.add(UploadFile(id=fid,upload_id=up.id,relative_path=x.path,size_bytes=x.sizeBytes,object_key=key)); url=storage().generate_presigned_url("put_object",Params={"Bucket":settings.s3_bucket,"Key":key,"ContentType":"application/octet-stream"},ExpiresIn=settings.presign_ttl_seconds); out.append({"fileId":str(fid),"path":x.path,"uploadUrl":url,"method":"PUT"})
  s.commit(); return {"uploadId":str(up.id),"status":"pending","files":out}
-@app.get("/api/v1/uploads")
+@app.get("/api/v1/uploads",tags=["Uploads"])
 def listing(u=Depends(require_role("doctor","admin")),s:Session=Depends(db)): return {"items":[{"uploadId":str(x.id),"folderName":x.folder_name,"status":x.status,"createdAt":x.created_at} for x in s.scalars(select(Upload).where(Upload.user_id==u.id)).all()]}
-@app.get("/api/v1/uploads/{i}")
+@app.get("/api/v1/uploads/{i}",tags=["Uploads"])
 def get(i:UUID,u=Depends(require_role("doctor","admin")),s:Session=Depends(db)):
  x=owned(i,u,s); fs=s.scalars(select(UploadFile).where(UploadFile.upload_id==i)).all(); return {"uploadId":str(i),"folderName":x.folder_name,"status":x.status,"expectedFileCount":x.expected_file_count,"files":[{"fileId":str(f.id),"path":f.relative_path,"status":f.status,"sizeBytes":f.size_bytes} for f in fs]}
-@app.post("/api/v1/uploads/{i}/complete")
+@app.post("/api/v1/uploads/{i}/complete",tags=["Uploads"])
 def complete(i:UUID,u=Depends(require_role("doctor","admin")),s:Session=Depends(db)):
  x=owned(i,u,s); fs=s.scalars(select(UploadFile).where(UploadFile.upload_id==i)).all()
  for f in fs:
